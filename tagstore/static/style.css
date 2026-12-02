@@ -293,7 +293,7 @@ main {
 
 #tags-sidebar {
   flex: 0 0 auto;
-  width: var(--left-w, 240px);
+  width: var(--left-w, 16.6667%);
   border-right: 1px solid var(--border);
   background: var(--panel);
   padding: 12px;
@@ -361,7 +361,7 @@ section.gallery {
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: repeat(3, 1fr);
+  grid-template-rows: repeat(4, 1fr);
   gap: 8px;
   overflow: hidden;
 }
@@ -407,7 +407,7 @@ section.gallery {
 /* detail panel */
 .detail {
   flex: 0 0 auto;
-  width: var(--right-w, 36vw);
+  width: var(--right-w, 33.3333%);
   min-width: 0;
   display: flex;
   flex-direction: column;

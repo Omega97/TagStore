@@ -24,7 +24,8 @@ from .errors import DatabaseLoadError, NoMatchError, QuerySyntaxError
 DB_FILE = ".tagstore.json"
 SYNONYMS_FILE = "synonyms.txt"
 BANNED_FILE = "banned.txt"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+_LEGACY_MIN_TAG_MATCHES = 2
 HASH_CHUNK = 64 * 1024
 VIDEO_EXTS = {".mp4", ".m4v", ".webm"}
 SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"} | VIDEO_EXTS
@@ -41,7 +42,7 @@ SKIP_DIRS = {
     "venvs",
 }
 MIN_TOKEN_LEN = 2
-MIN_TAG_MATCHES = 2
+MIN_TAG_MATCHES = 10
 
 
 def get_default_schema():
@@ -66,6 +67,83 @@ def _is_numeric(tag):
     """Return True for purely numeric content, ignoring '-'/'_' separators."""
     core = tag.replace("_", "").replace("-", "")
     return bool(core) and bool(re.fullmatch(r"[0-9]+", core))
+
+
+_YEAR_RE = re.compile(r"^[12][0-9]{3}$")
+_DATE_SEP_RE = re.compile(r"[\-./]")
+_LETTER_RE = re.compile(r"[^\W\d_]")
+_DIGIT_RE = re.compile(r"[0-9]")
+_SUFFIX_RE = re.compile(r"^[a-z]{2,}[0-9]{1,2}$")
+_MONTH_NAMES = frozenset({
+    "jan", "january",
+    "feb", "february",
+    "mar", "march",
+    "apr", "april",
+    "may",
+    "jun", "june",
+    "jul", "july",
+    "aug", "august",
+    "sep", "sept", "september",
+    "oct", "october",
+    "nov", "november",
+    "dec", "december",
+})
+
+
+def _is_month_name(part):
+    return part in _MONTH_NAMES
+
+
+def _looks_like_date(tag):
+    """Return True when a token can be read as a date: a bare year, a
+    month-name + year pair, or a numeric day/month/year triple."""
+    t = (tag or "").strip().casefold()
+    if _YEAR_RE.fullmatch(t):
+        return True
+    parts = [p for p in _DATE_SEP_RE.split(t) if p]
+    if len(parts) == 2:
+        a, b = parts
+        if _YEAR_RE.fullmatch(a) and _is_month_name(b):
+            return True
+        if _YEAR_RE.fullmatch(b) and _is_month_name(a):
+            return True
+        return False
+    if len(parts) == 3:
+        years = [p for p in parts if _YEAR_RE.fullmatch(p)]
+        nums = [p for p in parts if re.fullmatch(r"[0-9]{1,2}", p)]
+        if len(years) == 1 and len(nums) == 2:
+            a, b = (int(p) for p in nums)
+            if 1 <= a <= 31 and 1 <= b <= 12:
+                return True
+            if 1 <= b <= 31 and 1 <= a <= 12:
+                return True
+        return False
+    return False
+
+
+def _is_suffix_tag(tag):
+    """Return True for a short word ending in 1-2 digits (e.g. 'v2', 'hdr10')."""
+    return bool(_SUFFIX_RE.fullmatch(tag))
+
+
+def _is_mixed_alnum(tag):
+    """Return True when a token contains both letters and digits."""
+    return bool(_LETTER_RE.search(tag)) and bool(_DIGIT_RE.search(tag))
+
+
+def _is_noise_tag(tag):
+    """Return True for tokens that should not become inferred tags.
+
+    Dates and short digit-suffix words are kept; otherwise a token is noise
+    when it mixes letters and digits or is purely numeric.
+    """
+    if _looks_like_date(tag):
+        return False
+    if _is_suffix_tag(tag):
+        return False
+    if _is_mixed_alnum(tag):
+        return True
+    return _is_numeric(tag)
 
 
 def _unique_keep_order(items):
@@ -131,6 +209,7 @@ def migrate_schema(data):
     if not isinstance(data, dict):
         raise ValueError("database root must be a JSON object")
 
+    old_version = data.get("version", 1)
     data.setdefault("version", 1)
     data.setdefault("settings", {})
     if not isinstance(data["settings"], dict):
@@ -184,6 +263,14 @@ def migrate_schema(data):
 
     for tag, value in list(data["tags"].items()):
         data["tags"][tag] = _as_tag_record(value)
+
+    if old_version < 4:
+        try:
+            min_count = int(data["settings"].get("min_tag_count_for_search"))
+        except (TypeError, ValueError):
+            min_count = None
+        if min_count == _LEGACY_MIN_TAG_MATCHES:
+            data["settings"]["min_tag_count_for_search"] = MIN_TAG_MATCHES
 
     rebuild_tag_counts(data)
     data["version"] = SCHEMA_VERSION
@@ -562,14 +649,17 @@ class TagStore:
         for i, part in enumerate(parts):
             if i == len(parts) - 1:
                 part = os.path.splitext(part)[0]
-            for token in re.split(r"[_\s]+", part):
-                token = self._accept_tag(token)
-                if (
-                    token
-                    and len(token) >= MIN_TOKEN_LEN
-                    and re.match(r"^\w+(-\w+)*$", token)
+            for token in re.split(r"[_\s]+|[^\w.\-]+", part):
+                raw = normalize_tag(token)
+                if not raw or raw.startswith("-") or raw in self.banned:
+                    continue
+                tag = self.synonym_map.get(raw, raw)
+                if not tag or tag in self.banned or _is_noise_tag(tag):
+                    continue
+                if len(tag) >= MIN_TOKEN_LEN and (
+                    re.match(r"^\w+(-\w+)*$", tag) or _looks_like_date(tag)
                 ):
-                    tags.add(token)
+                    tags.add(tag)
         return tags
 
     def _rel(self, filepath):

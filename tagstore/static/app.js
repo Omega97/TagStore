@@ -6,7 +6,7 @@ let order = "desc";
 let randomSeed = "";
 let tagsCache = [];
 
-let rows = 3;
+let rows = 4;
 let columns = 4;
 let fitMode = "center";
 let taglessOnly = false;
@@ -468,11 +468,8 @@ async function removeTagFromImage(hash, tag) {
 }
 
 function addKeyword(term) {
-  const el = $("#search-input");
-  const terms = extractKeywords(el.value);
-  if (terms.includes(term)) return;
-  el.value = (el.value.trim() ? el.value.trim() + " " : "") + term;
-  doSearch(el.value.trim());
+  $("#search-input").value = term;
+  doSearch(term);
 }
 
 /* ---------- data loading ---------- */
@@ -482,13 +479,14 @@ async function loadTags() {
   tagsCache = data.tags.map((t) => t.tag);
   const list = $("#tag-list");
   list.innerHTML = "";
-  if (!data.tags.length) {
+  const visible = data.tags.filter((t) => t.visible);
+  if (!visible.length) {
     list.innerHTML = '<p class="muted">No tags yet.</p>';
     return;
   }
-  for (const t of data.tags) {
+  for (const t of visible) {
     const item = document.createElement("button");
-    item.className = "tag-item" + (t.visible ? "" : " dim");
+    item.className = "tag-item";
     item.type = "button";
     item.title = t.tag;
     item.innerHTML = `<span class="tag-name">${esc(t.tag)}</span><span class="count">${t.count}</span>`;
@@ -561,17 +559,26 @@ async function saveMinMatches() {
   refreshAll();
 }
 
+async function saveUI(partial) {
+  try {
+    await api("/api/settings/ui", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(partial),
+    });
+  } catch (_) {}
+}
+
 function saveTagless() {
   taglessOnly = $("#tagless-only").checked;
-  localStorage.setItem("ts.tagless", taglessOnly ? "1" : "0");
+  saveUI({ tagless: taglessOnly });
   doSearch(activeQuery);
 }
 
 function saveGrid() {
-  rows = clampInt($("#grid-rows").value, 1, 50) || 3;
-  columns = clampInt($("#grid-cols").value, 1, 50) || 4;
-  localStorage.setItem("ts.rows", rows);
-  localStorage.setItem("ts.columns", columns);
+  rows = clampInt($("#grid-rows").value, 2, 50) || 4;
+  columns = clampInt($("#grid-cols").value, 2, 50) || 4;
+  saveUI({ rows, columns });
   $("#grid-rows").value = rows;
   $("#grid-cols").value = columns;
   applyGrid();
@@ -581,7 +588,7 @@ function saveGrid() {
 
 function saveFit() {
   fitMode = $("#fit-mode").value || "center";
-  localStorage.setItem("ts.fit", fitMode);
+  saveUI({ fit: fitMode });
   applyFit();
 }
 
@@ -961,54 +968,58 @@ document.addEventListener("keyup", (e) => {
 
 /* ---------- resizable panels ---------- */
 
-function initResizer(resizer, panel, dir, minW, maxW, key) {
+function initResizer(resizer, panel, dir, minW, maxW, saveFn) {
   resizer.addEventListener("mousedown", (e) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = panel.getBoundingClientRect().width;
+    let finalW = startW;
     resizer.classList.add("dragging");
     document.body.style.userSelect = "none";
     function onMove(ev) {
       const w = Math.max(minW, Math.min(maxW, startW + (ev.clientX - startX) * dir));
-      panel.style.width = w + "px";
-      localStorage.setItem(key, String(Math.round(w)));
+      finalW = Math.round(w);
+      panel.style.width = finalW + "px";
     }
     function onUp() {
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
       resizer.classList.remove("dragging");
       document.body.style.userSelect = "";
+      if (saveFn) saveFn(finalW);
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   });
 }
 
-function restoreWidths() {
-  const rightMax = Math.floor(window.innerWidth * 0.7);
-  const left = clampInt(localStorage.getItem("ts.leftW"), 120, 600);
-  if (left) $("#tags-sidebar").style.width = left + "px";
-  const right = clampInt(localStorage.getItem("ts.rightW"), 160, rightMax);
-  if (right) $("#detail").style.width = right + "px";
-}
-
-initResizer($("#resizer-left"), $("#tags-sidebar"), 1, 120, 600, "ts.leftW");
-initResizer($("#resizer-right"), $("#detail"), -1, 160, Math.floor(window.innerWidth * 0.7), "ts.rightW");
+initResizer($("#resizer-left"), $("#tags-sidebar"), 1, 120, 600, (w) => saveUI({ left_w: w }));
+initResizer($("#resizer-right"), $("#detail"), -1, 160, Math.floor(window.innerWidth * 0.7), (w) => saveUI({ right_w: w }));
 
 /* ---------- init ---------- */
 
-rows = clampInt(localStorage.getItem("ts.rows"), 1, 50) || 3;
-columns = clampInt(localStorage.getItem("ts.columns"), 1, 50) || 4;
-fitMode = localStorage.getItem("ts.fit") || "center";
-taglessOnly = localStorage.getItem("ts.tagless") === "1";
-restoreWidths();
-applyGrid();
-applyFit();
-updateSortLabel();
-refreshAll()
-  .then(() => {
-    if (!selectedHash && currentResults.length) {
-      selectAsset(currentResults[0]);
-    }
-  })
-  .catch((e) => { $("#results").innerHTML = `<p class="error">${esc(e.message)}</p>`; });
+async function init() {
+  try {
+    const s = await api("/api/settings");
+    const ui = s.ui || {};
+    if (ui.rows) rows = clampInt(ui.rows, 2, 50);
+    if (ui.columns) columns = clampInt(ui.columns, 2, 50);
+    if (ui.fit) fitMode = ui.fit;
+    if (typeof ui.tagless === "boolean") taglessOnly = ui.tagless;
+    if (ui.left_w) $("#tags-sidebar").style.width = clampInt(ui.left_w, 120, 600) + "px";
+    if (ui.right_w) $("#detail").style.width = clampInt(ui.right_w, 160, Math.floor(window.innerWidth * 0.7)) + "px";
+  } catch (_) {}
+  $("#tagless-only").checked = taglessOnly;
+  applyGrid();
+  applyFit();
+  updateSortLabel();
+  refreshAll()
+    .then(() => {
+      if (!selectedHash && currentResults.length) {
+        selectAsset(currentResults[0]);
+      }
+    })
+    .catch((e) => { $("#results").innerHTML = `<p class="error">${esc(e.message)}</p>`; });
+}
+
+init();

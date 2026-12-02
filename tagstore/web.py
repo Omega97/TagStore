@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -134,6 +135,15 @@ class SettingsBody(BaseModel):
     min_tag_matches: int
 
 
+class UISettingsBody(BaseModel):
+    rows: int | None = None
+    columns: int | None = None
+    fit: str | None = None
+    tagless: bool | None = None
+    left_w: int | None = None
+    right_w: int | None = None
+
+
 class AssetTagsBody(BaseModel):
     tags: list[str] = []
     op: str = "add"  # add | remove | override
@@ -153,12 +163,20 @@ class HashesBody(BaseModel):
     hashes: list[str]
 
 
+def _natural_key(s):
+    """Key that sorts digits numerically instead of alphabetically."""
+    return tuple(
+        int(part) if part.isdigit() else part.casefold()
+        for part in re.split(r"([0-9]+)", s)
+    )
+
+
 def _sort_key(sort):
     if sort == "date":
         return lambda e: e["date"]
     if sort == "name":
-        return lambda e: (e["name"].lower(), e["primary_path"].lower())
-    return lambda e: e["primary_path"].lower()
+        return lambda e: (_natural_key(e["name"]), _natural_key(e["primary_path"]))
+    return lambda e: _natural_key(e["primary_path"])
 
 
 class ScanJob:
@@ -292,7 +310,12 @@ def create_app(root_dir=".", store=None):
 
     @app.get("/api/settings")
     def get_settings():
-        return {"min_tag_matches": store._min_visible_count()}
+        settings = store.data.get("settings") or {}
+        ui = settings.get("ui")
+        return {
+            "min_tag_matches": store._min_visible_count(),
+            "ui": ui if isinstance(ui, dict) else {},
+        }
 
     @app.post("/api/settings")
     def update_settings(body: SettingsBody):
@@ -305,6 +328,29 @@ def create_app(root_dir=".", store=None):
             store._prune_spurious_tags()
             store.save()
         return {"min_tag_matches": store._min_visible_count()}
+
+    @app.post("/api/settings/ui")
+    def update_ui_settings(body: UISettingsBody):
+        with lock:
+            settings = store.data.setdefault("settings", {})
+            ui = settings.setdefault("ui", {})
+            if not isinstance(ui, dict):
+                ui = {}
+                settings["ui"] = ui
+            if body.rows is not None:
+                ui["rows"] = max(2, min(50, int(body.rows)))
+            if body.columns is not None:
+                ui["columns"] = max(2, min(50, int(body.columns)))
+            if body.fit is not None:
+                ui["fit"] = str(body.fit)
+            if body.tagless is not None:
+                ui["tagless"] = bool(body.tagless)
+            if body.left_w is not None:
+                ui["left_w"] = max(120, min(600, int(body.left_w)))
+            if body.right_w is not None:
+                ui["right_w"] = max(160, int(body.right_w))
+            store.save()
+        return {"ui": ui}
 
     @app.post("/api/tags")
     def modify_tags(body: ModifyBody):
