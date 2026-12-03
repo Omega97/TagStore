@@ -300,6 +300,42 @@ function showDetail(r) {
   const extra = (r.paths || []).slice(1);
   $("#detail-paths").textContent = extra.join("\n");
   updateCumulativeTags();
+  if (!$("#fullscreen").classList.contains("hidden")) {
+    updateFullscreen(r);
+  }
+}
+
+function updateFullscreen(r) {
+  const img = $("#fs-img");
+  const player = $("#fs-player");
+  if (r.video && r.preview_url) {
+    img.classList.add("hidden");
+    img.removeAttribute("src");
+    player.classList.remove("hidden");
+    player.src = r.preview_url;
+    player.pause();
+  } else {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    player.classList.add("hidden");
+    img.src = r.preview_url || "";
+    img.classList.remove("hidden");
+  }
+}
+
+function openFullscreen() {
+  if (!selectedEntry || !selectedEntry.preview_url) return;
+  updateFullscreen(selectedEntry);
+  $("#fullscreen").classList.remove("hidden");
+}
+
+function closeFullscreen() {
+  $("#fullscreen").classList.add("hidden");
+  const player = $("#fs-player");
+  player.pause();
+  player.removeAttribute("src");
+  player.load();
 }
 
 function clearDetailVisuals() {
@@ -597,7 +633,6 @@ function saveFit() {
 function showScanStatus(on) {
   $("#scan-status").classList.toggle("hidden", !on);
   $("#scan-db").disabled = on;
-  $("#force-recompute").disabled = on;
   $("#scan-cancel").disabled = !on;
 }
 
@@ -611,18 +646,6 @@ async function startScan() {
   setProgress(0, "preparing…");
   try {
     await api("/api/scan", { method: "POST" });
-  } catch (e) {
-    $("#progress-label").textContent = e.message;
-    return;
-  }
-  pollScan();
-}
-
-async function startRecomputeScan() {
-  showScanStatus(true);
-  setProgress(0, "preparing…");
-  try {
-    await api("/api/scan/recompute", { method: "POST" });
   } catch (e) {
     $("#progress-label").textContent = e.message;
     return;
@@ -787,6 +810,7 @@ $("#detail-tag-input").addEventListener("keydown", (e) => { if (e.key === "Enter
 $("#detail-delete").addEventListener("click", deleteSelected);
 $("#detail-reveal").addEventListener("click", revealSelected);
 $("#detail-rename").addEventListener("click", renameSelected);
+$("#detail-thumb").addEventListener("click", openFullscreen);
 
 async function addDetailTag() {
   const v = $("#detail-tag-input").value.trim();
@@ -887,7 +911,6 @@ $("#reverse-btn").addEventListener("click", () => {
 });
 $("#scan-db").addEventListener("click", startScan);
 $("#scan-cancel").addEventListener("click", cancelScan);
-$("#force-recompute").addEventListener("click", startRecomputeScan);
 $("#open-synonyms").addEventListener("click", openSynonyms);
 $("#open-banned").addEventListener("click", openBanned);
 $("#open-stats").addEventListener("click", openStats);
@@ -915,6 +938,10 @@ $("#sort-menu").addEventListener("click", (e) => e.stopPropagation());
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (!$("#fullscreen").classList.contains("hidden")) {
+      closeFullscreen();
+      return;
+    }
     if (!$("#stats-panel").classList.contains("hidden")) {
       closeStats();
       return;

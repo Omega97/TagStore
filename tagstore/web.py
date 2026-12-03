@@ -187,7 +187,6 @@ class ScanJob:
         self._cancel = threading.Event()
         self._lock = threading.Lock()
         self._state = {"running": False, "done": 0, "total": 0, "summary": None}
-        self._recompute = False
 
     def is_running(self):
         with self._lock:
@@ -197,12 +196,11 @@ class ScanJob:
         with self._lock:
             return dict(self._state)
 
-    def start(self, recompute_tags=False):
+    def start(self):
         with self._lock:
             if self._state["running"]:
                 return False
             self._cancel.clear()
-            self._recompute = recompute_tags
             self._state = {"running": True, "done": 0, "total": 0, "summary": None}
         threading.Thread(target=self._run, daemon=True).start()
         return True
@@ -219,7 +217,7 @@ class ScanJob:
 
         try:
             summary = self.store.scan(
-                progress_cb=cb, cancel=self._cancel, recompute_tags=self._recompute
+                progress_cb=cb, cancel=self._cancel, recompute_tags=True
             )
         except Exception as e:  # noqa: BLE001 - surface any failure to the UI
             with self._lock:
@@ -497,13 +495,6 @@ def create_app(root_dir=".", store=None):
     def start_scan():
         with lock:
             if not job.start():
-                raise HTTPException(status_code=409, detail="scan already running")
-        return job.state()
-
-    @app.post("/api/scan/recompute")
-    def start_recompute():
-        with lock:
-            if not job.start(recompute_tags=True):
                 raise HTTPException(status_code=409, detail="scan already running")
         return job.state()
 

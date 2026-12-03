@@ -514,3 +514,19 @@ button { font: inherit; }
 
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
+
+.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.fs-media {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

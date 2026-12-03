@@ -44,7 +44,6 @@
           <span id="progress-label" class="muted"></span>
           <button id="scan-cancel" type="button">Cancel</button>
         </div>
-        <button id="force-recompute" class="menu-item" type="button">Force recompute tags</button>
       </div>
     </div>
 
@@ -117,6 +116,11 @@
       </div>
     </aside>
   </main>
+
+  <div id="fullscreen" class="fullscreen hidden">
+    <img id="fs-img" class="fs-media hidden" alt="" />
+    <video id="fs-player" class="fs-media hidden" controls playsinline></video>
+  </div>
 
   <script src="/app.js?v=20261114c"></script>
 </body>

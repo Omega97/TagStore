@@ -18,6 +18,7 @@ import os
 import re
 import tempfile
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 
 from .errors import DatabaseLoadError, NoMatchError, QuerySyntaxError
 
@@ -732,6 +733,34 @@ class TagStore:
                 tags.add("video")
             info["tags"] = sorted(tags)
 
+    def _scan_one(self, filepath, cache, valid_hashes):
+        """Compute the per-file scan result without touching ``self.data``.
+
+        Returns ``(rel, size, mtime_ns, file_hash, reused, is_video, animated)``
+        or ``(filepath, None, None, None, False, False, False, error)``.
+        """
+        try:
+            rel = self._rel(filepath)
+            st = os.stat(filepath)
+            size, mtime_ns = st.st_size, st.st_mtime_ns
+            cached = cache.get(rel)
+            if (
+                cached
+                and cached[1] == size
+                and cached[2] == mtime_ns
+                and cached[0] in valid_hashes
+            ):
+                file_hash = cached[0]
+                reused = True
+            else:
+                file_hash = self.compute_hash(filepath)
+                reused = False
+            is_video = os.path.splitext(filepath)[1].lower() in VIDEO_EXTS
+            animated = False if is_video else detect_animation(filepath)
+            return (rel, size, mtime_ns, file_hash, reused, is_video, animated)
+        except OSError as e:
+            return (filepath, None, None, None, False, False, False, str(e))
+
     def scan(self, progress_cb=None, cancel=None, recompute_tags=False):
         """Index images. Returns a summary dict. Fires ``progress_cb(done, total)``.
 
@@ -741,6 +770,7 @@ class TagStore:
         self._load_synonyms()
         self._load_banned()
         cache = self._path_cache()
+        valid_hashes = set(self.data["hashes"])
         seen_hashes = set()
         seen_paths = set()
         hashed = 0
@@ -750,49 +780,56 @@ class TagStore:
         new_assets = 0
         cancelled = False
 
-        total = sum(1 for _ in self._iter_image_paths())
+        paths = list(self._iter_image_paths())
+        total = len(paths)
+        workers = min(32, max(4, os.cpu_count() or 4))
 
+        results = [None] * total
+        if total:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = []
+                for idx, filepath in enumerate(paths):
+                    if _is_cancelled(cancel):
+                        cancelled = True
+                        break
+                    futures.append((idx, executor.submit(self._scan_one, filepath, cache, valid_hashes)))
+                for idx, future in futures:
+                    results[idx] = future.result()
+
+        infer = not recompute_tags
         done = 0
-        for filepath in self._iter_image_paths():
+        for filepath, result in zip(paths, results):
             if _is_cancelled(cancel):
                 cancelled = True
                 break
-            try:
-                rel = self._rel(filepath)
-                st = os.stat(filepath)
-                size, mtime_ns = st.st_size, st.st_mtime_ns
-                cached = cache.get(rel)
-                if (
-                    cached
-                    and cached[1] == size
-                    and cached[2] == mtime_ns
-                    and cached[0] in self.data["hashes"]
-                ):
-                    file_hash = cached[0]
-                    reused += 1
-                    is_new_path = False
-                else:
-                    file_hash = self.compute_hash(filepath)
-                    hashed += 1
-                    is_new_path = rel not in (self.data["hashes"].get(file_hash, {}).get("paths") or [])
+            if result is None:
+                continue
+            if result[1] is None:
+                error_list.append(f"{filepath}: {result[7]}")
+                done += 1
+                if progress_cb:
+                    progress_cb(done, total)
+                continue
+            rel, size, mtime_ns, file_hash, was_reused, is_video, animated = result
+            if was_reused:
+                reused += 1
+                is_new_path = False
+            else:
+                hashed += 1
+                is_new_path = rel not in (self.data["hashes"].get(file_hash, {}).get("paths") or [])
 
-                existed = file_hash in self.data["hashes"]
-                if existed and is_new_path:
-                    merged += 1
-                if not existed:
-                    new_assets += 1
+            existed = file_hash in self.data["hashes"]
+            if existed and is_new_path:
+                merged += 1
+            if not existed:
+                new_assets += 1
 
-                is_video = os.path.splitext(filepath)[1].lower() in VIDEO_EXTS
-                animated = False if is_video else detect_animation(filepath)
-                infer = True
-                self._merge_location(
-                    file_hash, rel, size, mtime_ns,
-                    infer=infer, animated=animated, video=is_video,
-                )
-                seen_hashes.add(file_hash)
-                seen_paths.add(rel)
-            except OSError as e:
-                error_list.append(f"{filepath}: {e}")
+            self._merge_location(
+                file_hash, rel, size, mtime_ns,
+                infer=infer, animated=animated, video=is_video,
+            )
+            seen_hashes.add(file_hash)
+            seen_paths.add(rel)
             done += 1
             if progress_cb:
                 progress_cb(done, total)
